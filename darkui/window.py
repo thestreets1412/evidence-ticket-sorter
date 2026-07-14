@@ -1,12 +1,10 @@
-import os
 from tkinter import Tk, Frame
-
-from PIL import Image, ImageTk
 
 from . import palette
 from .style import apply_dark_style
 from .titlebar import TitleBar
 from .resize_grip import ResizeGrip
+from .icon import load_window_icon
 
 
 class FramelessWindow(Tk):
@@ -23,6 +21,7 @@ class FramelessWindow(Tk):
         super().__init__()
         self.title(title)
         self.titlebar_height = titlebar_height
+        self.icon_path = icon_path
         self._icon_photo = None
 
         min_width = min_width or max(360, width // 2)
@@ -55,9 +54,7 @@ class FramelessWindow(Tk):
         self.resize_grip.place(relx=1.0, rely=1.0, x=-16, y=-16, width=16, height=16)
 
     def _set_icon(self, icon_path):
-        if icon_path and os.path.isfile(icon_path):
-            self._icon_photo = ImageTk.PhotoImage(Image.open(icon_path))
-            self.iconphoto(True, self._icon_photo)
+        self._icon_photo = load_window_icon(self, icon_path, default=True)
 
     def _minimize(self):
         self.overrideredirect(False)

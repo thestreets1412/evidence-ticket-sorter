@@ -1,20 +1,59 @@
+import configparser
 import os
 import shutil
 from tkinter import Label, StringVar, filedialog, messagebox
 from tkinter import ttk
 
-from darkui import FONT, MUTED, SURFACE, SURFACE_ALT, FramelessWindow
+from darkui import FONT, MUTED, SURFACE, SURFACE_ALT, FramelessWindow, InfoDialog, Tooltip
 import cv2
-from PIL import ImageTk
+from PIL import ImageDraw, ImageTk
 from PIL import Image as IM
 
-TICKERS = ['AMZN', 'GOOG', 'IONQ', 'LAES', 'META', 'NVDA', 'OKLO', 'PEP', 'QBTS', 'RBLX', 'SGOV', 'SPCX', 'TSLA']
+CONFIG_PATH = "config.ini"
+
+_DEFAULT_TICKERS = ['AMZN', 'GOOG', 'IONQ', 'LAES', 'META', 'NVDA', 'OKLO', 'PEP', 'QBTS', 'RBLX', 'SGOV', 'SPCX', 'TSLA']
+_DEFAULT_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+_DEFAULT_PREVIEW_SCALE = 0.8
+_DEFAULT_BBOX_COLOR = "#F54927"
+
+
+def _load_config(path):
+    parser = configparser.ConfigParser()
+    parser.read(path, encoding="utf-8")
+    section = parser["general"] if parser.has_section("general") else {}
+
+    tickers_raw = section.get("tickers", "")
+    tickers = [t.strip().upper() for t in tickers_raw.split(",") if t.strip()] or _DEFAULT_TICKERS
+
+    exts_raw = section.get("image_extensions", "")
+    image_exts = {e.strip().lower() for e in exts_raw.split(",") if e.strip()} or _DEFAULT_IMAGE_EXTS
+
+    try:
+        preview_scale = float(section.get("preview_scale", _DEFAULT_PREVIEW_SCALE))
+    except (TypeError, ValueError):
+        preview_scale = _DEFAULT_PREVIEW_SCALE
+
+    bbox_color = section.get("bbox_color", _DEFAULT_BBOX_COLOR).strip() or _DEFAULT_BBOX_COLOR
+
+    return tickers, image_exts, preview_scale, bbox_color
+
+
+TICKERS, IMAGE_EXTS, PREVIEW_SCALE, BBOX_COLOR = _load_config(CONFIG_PATH)
 ACTIONS = ["Buy", "Sell"]
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}
-PREVIEW_SCALE = 0.8
 ICON_PATH = "assets/icon.png"  # set path to your icon image (png/ico), e.g. "assets/icon.png"
 
 BOTTOM_PANEL_H = 310
+
+BBOX_W = 80
+BBOX_H = 40
+BBOX_RATIO = BBOX_W / BBOX_H
+BBOX_MIN_H = 2
+OCR_UPSCALE = 8
+CLICK_MOVE_THRESHOLD = 4
+RIGHT_CLICK_INTERVAL_MS = 400
+NEXT_LOADING_DELAY_MS = 250
+BBOX_BLINK_INTERVAL_MS = 150
+BBOX_BLINK_COUNT = 3
 
 
 class MainApp(FramelessWindow):
@@ -35,8 +74,18 @@ class MainApp(FramelessWindow):
         self.ticker_counts = {}
         self.preview_full_img = None
         self.preview_offset_y = 0
+        self._preview_drag_start_x = 0
         self._preview_drag_start_y = 0
         self._preview_drag_start_offset = 0
+        self._preview_crop_rgb = None
+        self._preview_crop_pil = None
+        self._hover_pos = None
+        self.bbox_w = BBOX_W
+        self.bbox_h = BBOX_H
+        self._ocr_reader = None
+        self.use_gpu = False
+        self._right_click_count = 0
+        self._right_click_after_id = None
 
         self.folder_var = StringVar(value="No folder selected")
         self.status_var = StringVar(value="0 / 0")
@@ -45,6 +94,24 @@ class MainApp(FramelessWindow):
 
         self._build_widgets()
         self._refresh_controls()
+        self.after(200, self._init_gpu_check)
+
+    @staticmethod
+    def _detect_gpu():
+        try:
+            import torch
+
+            return bool(torch.cuda.is_available())
+        except Exception:
+            return False
+
+    def _init_gpu_check(self):
+        self.use_gpu = self._detect_gpu()
+        if self.use_gpu:
+            self._show_gpu_notice()
+
+    def _show_gpu_notice(self):
+        InfoDialog(self, title="GPU Detected", message="OCR was predicted by GPU")
 
     def _build_widgets(self):
         parent = self.content
@@ -71,6 +138,7 @@ class MainApp(FramelessWindow):
             bg=SURFACE,
             fg=MUTED,
             font=FONT,
+            anchor="nw",
             highlightthickness=1,
             highlightbackground=SURFACE_ALT,
             cursor="sb_v_double_arrow",
@@ -80,7 +148,12 @@ class MainApp(FramelessWindow):
         )
         self.previewLabel.bind("<ButtonPress-1>", self._on_preview_drag_start)
         self.previewLabel.bind("<B1-Motion>", self._on_preview_drag)
+        self.previewLabel.bind("<ButtonRelease-1>", self._on_preview_release)
+        self.previewLabel.bind("<Motion>", self._on_preview_hover)
+        self.previewLabel.bind("<Leave>", self._on_preview_leave)
+        self.previewLabel.bind("<MouseWheel>", self._on_preview_scroll)
         self.previewLabel.bind("<Configure>", self._on_preview_resize)
+        self.previewLabel.bind("<Button-3>", self._on_preview_right_click)
 
         bottom_panel = ttk.Frame(parent)
         bottom_panel.place(x=20, rely=1.0, y=-BOTTOM_PANEL_H, relwidth=1.0, width=-40, height=BOTTOM_PANEL_H)
@@ -117,6 +190,7 @@ class MainApp(FramelessWindow):
             bottom_panel, text="Submit", command=self.on_submit, style="Accent.TButton"
         )
         self.submitButton.place(x=0, y=238, relwidth=1.0, height=52)
+        Tooltip(self.submitButton, "Double right-click for BUY\nTriple right-click for SELL")
 
     def on_browse(self):
         folder = filedialog.askdirectory(title="Select folder containing evidence images")
@@ -150,8 +224,12 @@ class MainApp(FramelessWindow):
             self._refresh_controls()
 
     def on_submit(self):
+        if self._perform_submit():
+            self._refresh_controls()
+
+    def _perform_submit(self):
         if not self.image_files:
-            return
+            return False
 
         ticker = self.ticker_var.get()
         action = self.action_var.get()
@@ -169,7 +247,7 @@ class MainApp(FramelessWindow):
             messagebox.showerror("Move failed", f"Could not move {filename}:\n{exc}")
             self.lift()
             self.focus_force()
-            return
+            return False
 
         self._count_ticker_submission(ticker)
 
@@ -177,7 +255,7 @@ class MainApp(FramelessWindow):
         if self.index >= len(self.image_files):
             self.index = max(0, len(self.image_files) - 1)
 
-        self._refresh_controls()
+        return True
 
     def _count_ticker_submission(self, ticker):
         self.ticker_counts[ticker] = self.ticker_counts.get(ticker, 0) + 1
@@ -189,6 +267,10 @@ class MainApp(FramelessWindow):
         self.tickerDropdown["values"] = ordered
 
     def _refresh_controls(self):
+        self._update_status_and_nav()
+        self._show_preview()
+
+    def _update_status_and_nav(self):
         total = len(self.image_files)
         has_images = total > 0
 
@@ -199,13 +281,13 @@ class MainApp(FramelessWindow):
             state="normal" if has_images and self.index < total - 1 else "disabled"
         )
 
-        self._show_preview()
-
     def _show_preview(self):
         if not self.image_files:
             self.previewLabel.config(image="", text="No images loaded")
             self.tk_image = None
             self.preview_full_img = None
+            self._preview_crop_rgb = None
+            self._preview_crop_pil = None
             return
 
         filename = self.image_files[self.index]
@@ -216,6 +298,8 @@ class MainApp(FramelessWindow):
             self.previewLabel.config(image="", text=f"Cannot preview {filename}")
             self.tk_image = None
             self.preview_full_img = None
+            self._preview_crop_rgb = None
+            self._preview_crop_pil = None
             return
 
         height, width = img.shape[:2]
@@ -238,10 +322,13 @@ class MainApp(FramelessWindow):
 
         y0 = self.preview_offset_y
         crop = img[y0 : y0 + display_h, :, :]
-        self.tk_image = ImageTk.PhotoImage(image=IM.fromarray(crop))
+        self._preview_crop_rgb = crop
+        self._preview_crop_pil = IM.fromarray(crop)
+        self.tk_image = ImageTk.PhotoImage(image=self._preview_crop_pil)
         self.previewLabel.config(image=self.tk_image, text="")
 
     def _on_preview_drag_start(self, event):
+        self._preview_drag_start_x = event.x
         self._preview_drag_start_y = event.y
         self._preview_drag_start_offset = self.preview_offset_y
 
@@ -253,8 +340,152 @@ class MainApp(FramelessWindow):
         self.preview_offset_y = self._preview_drag_start_offset - delta
         self._render_preview()
 
+    def _on_preview_release(self, event):
+        dx = abs(event.x - self._preview_drag_start_x)
+        dy = abs(event.y - self._preview_drag_start_y)
+        if dx <= CLICK_MOVE_THRESHOLD and dy <= CLICK_MOVE_THRESHOLD:
+            self._on_preview_click(event)
+
     def _on_preview_resize(self, event):
         self._render_preview()
+        self._redraw_hover_box()
+
+    def _current_bbox(self, cx, cy):
+        if self._preview_crop_rgb is None:
+            return None
+
+        crop_h, crop_w = self._preview_crop_rgb.shape[:2]
+        left = int(round(cx - self.bbox_w / 2))
+        top = int(round(cy - self.bbox_h / 2))
+        left = max(0, min(left, max(0, crop_w - self.bbox_w)))
+        top = max(0, min(top, max(0, crop_h - self.bbox_h)))
+        right = min(crop_w, left + self.bbox_w)
+        bottom = min(crop_h, top + self.bbox_h)
+        return left, top, right, bottom
+
+    def _on_preview_hover(self, event):
+        self._hover_pos = (event.x, event.y)
+        self._redraw_hover_box()
+
+    def _on_preview_leave(self, _event):
+        self._hover_pos = None
+        if self._preview_crop_pil is not None:
+            self.tk_image = ImageTk.PhotoImage(image=self._preview_crop_pil)
+            self.previewLabel.config(image=self.tk_image, text="")
+
+    def _redraw_hover_box(self):
+        if self._preview_crop_pil is None or self._hover_pos is None:
+            return
+
+        box = self._current_bbox(*self._hover_pos)
+        self._draw_box(box)
+
+    def _draw_box(self, box):
+        if self._preview_crop_pil is None or box is None:
+            return
+
+        left, top, right, bottom = box
+        frame = self._preview_crop_pil.copy()
+        ImageDraw.Draw(frame).rectangle([left, top, right - 1, bottom - 1], outline=BBOX_COLOR, width=2)
+        self.tk_image = ImageTk.PhotoImage(image=frame)
+        self.previewLabel.config(image=self.tk_image, text="")
+
+    def _blink_bbox(self, box, ticks=None):
+        if ticks is None:
+            ticks = BBOX_BLINK_COUNT * 2
+
+        if ticks <= 0:
+            self._redraw_hover_box()
+            return
+
+        if ticks % 2 == 0:
+            self._draw_box(box)
+        elif self._preview_crop_pil is not None:
+            self.tk_image = ImageTk.PhotoImage(image=self._preview_crop_pil)
+            self.previewLabel.config(image=self.tk_image, text="")
+
+        self.after(BBOX_BLINK_INTERVAL_MS, lambda: self._blink_bbox(box, ticks - 1))
+
+    def _on_preview_scroll(self, event):
+        direction = 1 if event.delta > 0 else -1
+        self.bbox_h = max(BBOX_MIN_H, self.bbox_h + direction)
+        self.bbox_w = max(round(BBOX_MIN_H * BBOX_RATIO), round(self.bbox_h * BBOX_RATIO))
+        self._redraw_hover_box()
+
+    def _on_preview_click(self, event):
+        if self._preview_crop_rgb is None:
+            return
+
+        box = self._current_bbox(event.x, event.y)
+        if box is None:
+            return
+
+        left, top, right, bottom = box
+        region = self._preview_crop_rgb[top:bottom, left:right]
+        if region.size == 0:
+            return
+
+        self._run_ocr_and_select(region, box)
+
+    def _on_preview_right_click(self, event):
+        self._right_click_count += 1
+        if self._right_click_after_id is not None:
+            self.after_cancel(self._right_click_after_id)
+        self._right_click_after_id = self.after(RIGHT_CLICK_INTERVAL_MS, self._resolve_right_click)
+
+    def _resolve_right_click(self):
+        count = self._right_click_count
+        self._right_click_count = 0
+        self._right_click_after_id = None
+
+        if count == 2:
+            self._quick_submit("Buy")
+        elif count == 3:
+            self._quick_submit("Sell")
+
+    def _quick_submit(self, action):
+        self.action_var.set(action)
+        if not self._perform_submit():
+            return
+
+        self._update_status_and_nav()
+
+        self.tk_image = None
+        self.preview_full_img = None
+        self._preview_crop_rgb = None
+        self._preview_crop_pil = None
+        self._hover_pos = None
+        self.previewLabel.config(image="", text="Loading next . . .")
+
+        self.after(NEXT_LOADING_DELAY_MS, self._show_preview)
+
+    def _get_ocr_reader(self):
+        if self._ocr_reader is None:
+            import easyocr
+
+            self._ocr_reader = easyocr.Reader(["en"], gpu=self.use_gpu)
+        return self._ocr_reader
+
+    def _run_ocr_and_select(self, region_rgb, box):
+        try:
+            reader = self._get_ocr_reader()
+        except Exception as exc:
+            messagebox.showerror("OCR unavailable", f"EasyOCR could not be loaded:\n{exc}")
+            self.lift()
+            self.focus_force()
+            return
+
+        upscaled = cv2.resize(region_rgb, None, fx=OCR_UPSCALE, fy=OCR_UPSCALE, interpolation=cv2.INTER_CUBIC)
+        bgr = cv2.cvtColor(upscaled, cv2.COLOR_RGB2BGR)
+
+        results = reader.readtext(bgr, detail=0)
+        for text in results:
+            candidate = text.strip().upper()
+            if candidate in TICKERS:
+                self.ticker_var.set(candidate)
+                break
+
+        self._blink_bbox(box)
 
 
 if __name__ == "__main__":

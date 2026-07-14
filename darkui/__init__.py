@@ -12,9 +12,13 @@ from .palette import (
 )
 from .style import apply_dark_style
 from .window import FramelessWindow
+from .dialog import InfoDialog
+from .tooltip import Tooltip
 
 __all__ = [
     "FramelessWindow",
+    "InfoDialog",
+    "Tooltip",
     "apply_dark_style",
     "BG",
     "SURFACE",
