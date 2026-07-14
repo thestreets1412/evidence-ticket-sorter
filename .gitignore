@@ -1,6 +1,7 @@
 .venv/
 .agents/
 .claude/
+__pycache__/
 agent/
 CLAUDE.md
 skills-lock.json

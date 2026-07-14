@@ -1,0 +1,10 @@
+BG = "#1e1e2e"
+SURFACE = "#282838"
+SURFACE_ALT = "#313145"
+FG = "#cdd6f4"
+MUTED = "#7f849c"
+ACCENT = "#89b4fa"
+ACCENT_ACTIVE = "#a6c8ff"
+DISABLED = "#45475a"
+CLOSE_HOVER = "#f38ba8"
+FONT = ("Segoe UI", 10)
