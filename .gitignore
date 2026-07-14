@@ -1,2 +1,6 @@
 .venv/
+.agents/
+.claude/
+agent/
 CLAUDE.md
+skills-lock.json
