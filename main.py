@@ -12,13 +12,21 @@ TICKERS = ['AMZN', 'GOOG', 'IONQ', 'LAES', 'META', 'NVDA', 'OKLO', 'PEP', 'QBTS'
 ACTIONS = ["Buy", "Sell"]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}
 PREVIEW_SCALE = 0.8
-PREVIEW_DISPLAY_H = 420
 ICON_PATH = "assets/icon.png"  # set path to your icon image (png/ico), e.g. "assets/icon.png"
+
+BOTTOM_PANEL_H = 310
 
 
 class MainApp(FramelessWindow):
     def __init__(self):
-        super().__init__(title="Evidence Ticket Sorter", width=580, height=900, icon_path=ICON_PATH)
+        super().__init__(
+            title="Evidence Ticket Sorter",
+            width=580,
+            height=900,
+            icon_path=ICON_PATH,
+            min_width=480,
+            min_height=650,
+        )
 
         self.root_folder = None
         self.image_files = []
@@ -42,7 +50,7 @@ class MainApp(FramelessWindow):
         parent = self.content
 
         header = ttk.Label(parent, text="Evidence Ticket Sorter", style="Header.TLabel", anchor="w")
-        header.place(x=20, y=20, width=540, height=32)
+        header.place(x=20, y=20, relwidth=1.0, width=-40, height=32)
 
         subtitle = ttk.Label(
             parent,
@@ -50,13 +58,13 @@ class MainApp(FramelessWindow):
             style="Muted.TLabel",
             anchor="w",
         )
-        subtitle.place(x=20, y=56, width=540, height=20)
+        subtitle.place(x=20, y=56, relwidth=1.0, width=-40, height=20)
 
         self.browseButton = ttk.Button(parent, text="Browse Folder", command=self.on_browse)
         self.browseButton.place(x=20, y=90, width=150, height=36)
 
         folderLabel = ttk.Label(parent, textvariable=self.folder_var, style="Muted.TLabel", anchor="w")
-        folderLabel.place(x=182, y=98, width=378, height=20)
+        folderLabel.place(x=182, y=98, relwidth=1.0, width=-202, height=20)
 
         self.previewLabel = Label(
             parent,
@@ -67,15 +75,21 @@ class MainApp(FramelessWindow):
             highlightbackground=SURFACE_ALT,
             cursor="sb_v_double_arrow",
         )
-        self.previewLabel.place(x=40, y=140, width=500, height=PREVIEW_DISPLAY_H)
+        self.previewLabel.place(
+            x=40, y=140, relwidth=1.0, width=-80, relheight=1.0, height=-(140 + BOTTOM_PANEL_H)
+        )
         self.previewLabel.bind("<ButtonPress-1>", self._on_preview_drag_start)
         self.previewLabel.bind("<B1-Motion>", self._on_preview_drag)
+        self.previewLabel.bind("<Configure>", self._on_preview_resize)
 
-        statusLabel = ttk.Label(parent, textvariable=self.status_var, style="Muted.TLabel", anchor="center")
-        statusLabel.place(x=20, y=576, width=540, height=20)
+        bottom_panel = ttk.Frame(parent)
+        bottom_panel.place(x=20, rely=1.0, y=-BOTTOM_PANEL_H, relwidth=1.0, width=-40, height=BOTTOM_PANEL_H)
 
-        form_card = ttk.Frame(parent, style="Card.TFrame")
-        form_card.place(x=20, y=612, width=540, height=132)
+        statusLabel = ttk.Label(bottom_panel, textvariable=self.status_var, style="Muted.TLabel", anchor="center")
+        statusLabel.place(x=0, y=0, relwidth=1.0, height=20)
+
+        form_card = ttk.Frame(bottom_panel, style="Card.TFrame")
+        form_card.place(x=0, y=36, relwidth=1.0, height=132)
 
         ttk.Label(form_card, text="Ticker", style="CardMuted.TLabel", anchor="w").place(
             x=18, y=18, width=90, height=32
@@ -83,7 +97,7 @@ class MainApp(FramelessWindow):
         self.tickerDropdown = ttk.Combobox(
             form_card, textvariable=self.ticker_var, values=TICKERS, state="readonly"
         )
-        self.tickerDropdown.place(x=120, y=18, width=402, height=32)
+        self.tickerDropdown.place(x=120, y=18, relwidth=1.0, width=-138, height=32)
 
         ttk.Label(form_card, text="Action", style="CardMuted.TLabel", anchor="w").place(
             x=18, y=66, width=90, height=32
@@ -91,18 +105,18 @@ class MainApp(FramelessWindow):
         self.actionDropdown = ttk.Combobox(
             form_card, textvariable=self.action_var, values=ACTIONS, state="readonly"
         )
-        self.actionDropdown.place(x=120, y=66, width=402, height=32)
+        self.actionDropdown.place(x=120, y=66, relwidth=1.0, width=-138, height=32)
 
-        self.prevButton = ttk.Button(parent, text="< Prev", command=self.on_prev)
-        self.prevButton.place(x=134, y=760, width=150, height=38)
+        self.prevButton = ttk.Button(bottom_panel, text="< Prev", command=self.on_prev)
+        self.prevButton.place(relx=0.5, x=-156, y=184, width=150, height=38)
 
-        self.skipButton = ttk.Button(parent, text="Skip >", command=self.on_skip)
-        self.skipButton.place(x=296, y=760, width=150, height=38)
+        self.skipButton = ttk.Button(bottom_panel, text="Skip >", command=self.on_skip)
+        self.skipButton.place(relx=0.5, x=6, y=184, width=150, height=38)
 
         self.submitButton = ttk.Button(
-            parent, text="Submit", command=self.on_submit, style="Accent.TButton"
+            bottom_panel, text="Submit", command=self.on_submit, style="Accent.TButton"
         )
-        self.submitButton.place(x=20, y=814, width=540, height=52)
+        self.submitButton.place(x=0, y=238, relwidth=1.0, height=52)
 
     def on_browse(self):
         folder = filedialog.askdirectory(title="Select folder containing evidence images")
@@ -218,11 +232,12 @@ class MainApp(FramelessWindow):
         if img is None:
             return
 
-        max_offset = max(0, img.shape[0] - PREVIEW_DISPLAY_H)
+        display_h = max(1, self.previewLabel.winfo_height())
+        max_offset = max(0, img.shape[0] - display_h)
         self.preview_offset_y = max(0, min(self.preview_offset_y, max_offset))
 
         y0 = self.preview_offset_y
-        crop = img[y0 : y0 + PREVIEW_DISPLAY_H, :, :]
+        crop = img[y0 : y0 + display_h, :, :]
         self.tk_image = ImageTk.PhotoImage(image=IM.fromarray(crop))
         self.previewLabel.config(image=self.tk_image, text="")
 
@@ -236,6 +251,9 @@ class MainApp(FramelessWindow):
 
         delta = event.y - self._preview_drag_start_y
         self.preview_offset_y = self._preview_drag_start_offset - delta
+        self._render_preview()
+
+    def _on_preview_resize(self, event):
         self._render_preview()
 
 
