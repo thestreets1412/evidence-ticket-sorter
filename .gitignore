@@ -2,6 +2,8 @@
 .agents/
 .claude/
 __pycache__/
+build/
+dist/
 agent/
 CLAUDE.md
 skills-lock.json

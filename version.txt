@@ -1,0 +1,32 @@
+# UTF-8
+#
+# Windows version-info resource, consumed by ETS.spec via EXE(version='version.txt').
+# Edit CompanyName / LegalCopyright to your own details before building.
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+      StringTable(
+        u'040904B0',
+        [StringStruct(u'CompanyName', u'Evidence Ticket Sorter'),
+        StringStruct(u'FileDescription', u'Evidence Ticket Sorter - sorts screenshot evidence into Buy/Sell/Ticker folders'),
+        StringStruct(u'FileVersion', u'1.0.0.0'),
+        StringStruct(u'InternalName', u'ETS'),
+        StringStruct(u'LegalCopyright', u'© 2026. All rights reserved.'),
+        StringStruct(u'OriginalFilename', u'ETS.exe'),
+        StringStruct(u'ProductName', u'Evidence Ticket Sorter'),
+        StringStruct(u'ProductVersion', u'1.0.0.0')])
+      ]),
+    VarFileInfo([VarStruct(u'Translation', [1033, 1200])])
+  ]
+)

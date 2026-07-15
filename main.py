@@ -1,6 +1,7 @@
 import configparser
 import os
 import shutil
+import sys
 from tkinter import Label, StringVar, filedialog, messagebox
 from tkinter import ttk
 
@@ -9,7 +10,15 @@ import cv2
 from PIL import ImageDraw, ImageTk
 from PIL import Image as IM
 
-CONFIG_PATH = "config.ini"
+
+def _app_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+APP_DIR = _app_dir()
+CONFIG_PATH = os.path.join(APP_DIR, "config.ini")
 
 _DEFAULT_TICKERS = ['AMZN', 'GOOG', 'IONQ', 'LAES', 'META', 'NVDA', 'OKLO', 'PEP', 'QBTS', 'RBLX', 'SGOV', 'SPCX', 'TSLA']
 _DEFAULT_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}
@@ -40,7 +49,7 @@ def _load_config(path):
 
 TICKERS, IMAGE_EXTS, PREVIEW_SCALE, BBOX_COLOR = _load_config(CONFIG_PATH)
 ACTIONS = ["Buy", "Sell"]
-ICON_PATH = "assets/icon.png"  # set path to your icon image (png/ico), e.g. "assets/icon.png"
+ICON_PATH = os.path.join(APP_DIR, "assets", "icon.png")
 
 BOTTOM_PANEL_H = 310
 
@@ -74,9 +83,12 @@ class MainApp(FramelessWindow):
         self.ticker_counts = {}
         self.preview_full_img = None
         self.preview_offset_y = 0
+        self.preview_offset_x = 0
+        self.dragHori = True
         self._preview_drag_start_x = 0
         self._preview_drag_start_y = 0
         self._preview_drag_start_offset = 0
+        self._preview_drag_start_offset_x = 0
         self._preview_crop_rgb = None
         self._preview_crop_pil = None
         self._hover_pos = None
@@ -141,7 +153,7 @@ class MainApp(FramelessWindow):
             anchor="nw",
             highlightthickness=1,
             highlightbackground=SURFACE_ALT,
-            cursor="sb_v_double_arrow",
+            cursor="fleur" if self.dragHori else "sb_v_double_arrow",
         )
         self.previewLabel.place(
             x=40, y=140, relwidth=1.0, width=-80, relheight=1.0, height=-(140 + BOTTOM_PANEL_H)
@@ -181,10 +193,18 @@ class MainApp(FramelessWindow):
         self.actionDropdown.place(x=120, y=66, relwidth=1.0, width=-138, height=32)
 
         self.prevButton = ttk.Button(bottom_panel, text="< Prev", command=self.on_prev)
-        self.prevButton.place(relx=0.5, x=-156, y=184, width=150, height=38)
+        self.prevButton.place(relx=0.5, x=-220, y=184, width=140, height=38)
+
+        self.notRelatedButton = ttk.Button(
+            bottom_panel, text="Not Related", command=self.on_not_related
+        )
+        self.notRelatedButton.place(relx=0.5, x=-70, y=184, width=140, height=38)
+        # self.notRelatedButton.bind("<KeyPress-x>", lambda e: self.on_not_related())
+        self.bind("<Button-2>", lambda e: self.on_not_related())
+        Tooltip(self.notRelatedButton, "Scroll-mouse clicking to take image out.")
 
         self.skipButton = ttk.Button(bottom_panel, text="Skip >", command=self.on_skip)
-        self.skipButton.place(relx=0.5, x=6, y=184, width=150, height=38)
+        self.skipButton.place(relx=0.5, x=80, y=184, width=140, height=38)
 
         self.submitButton = ttk.Button(
             bottom_panel, text="Submit", command=self.on_submit, style="Accent.TButton"
@@ -222,6 +242,31 @@ class MainApp(FramelessWindow):
         if self.index < len(self.image_files) - 1:
             self.index += 1
             self._refresh_controls()
+
+    def on_not_related(self):
+        if not self.image_files:
+            return
+
+        filename = self.image_files[self.index]
+        dest_dir = os.path.join(self.root_folder, "NotRelated")
+        os.makedirs(dest_dir, exist_ok=True)
+
+        src_path = os.path.join(self.root_folder, filename)
+        dest_path = os.path.join(dest_dir, filename)
+
+        try:
+            shutil.move(src_path, dest_path)
+        except OSError as exc:
+            messagebox.showerror("Move failed", f"Could not move {filename}:\n{exc}")
+            self.lift()
+            self.focus_force()
+            return
+
+        del self.image_files[self.index]
+        if self.index >= len(self.image_files):
+            self.index = max(0, len(self.image_files) - 1)
+
+        self._refresh_controls()
 
     def on_submit(self):
         if self._perform_submit():
@@ -309,6 +354,7 @@ class MainApp(FramelessWindow):
 
         self.preview_full_img = img
         self.preview_offset_y = 0
+        self.preview_offset_x = 0
         self._render_preview()
 
     def _render_preview(self):
@@ -317,11 +363,16 @@ class MainApp(FramelessWindow):
             return
 
         display_h = max(1, self.previewLabel.winfo_height())
-        max_offset = max(0, img.shape[0] - display_h)
-        self.preview_offset_y = max(0, min(self.preview_offset_y, max_offset))
+        max_offset_y = max(0, img.shape[0] - display_h)
+        self.preview_offset_y = max(0, min(self.preview_offset_y, max_offset_y))
+
+        display_w = max(1, self.previewLabel.winfo_width())
+        max_offset_x = max(0, img.shape[1] - display_w)
+        self.preview_offset_x = max(0, min(self.preview_offset_x, max_offset_x))
 
         y0 = self.preview_offset_y
-        crop = img[y0 : y0 + display_h, :, :]
+        x0 = self.preview_offset_x if self.dragHori else 0
+        crop = img[y0 : y0 + display_h, x0 : x0 + display_w, :]
         self._preview_crop_rgb = crop
         self._preview_crop_pil = IM.fromarray(crop)
         self.tk_image = ImageTk.PhotoImage(image=self._preview_crop_pil)
@@ -331,6 +382,7 @@ class MainApp(FramelessWindow):
         self._preview_drag_start_x = event.x
         self._preview_drag_start_y = event.y
         self._preview_drag_start_offset = self.preview_offset_y
+        self._preview_drag_start_offset_x = self.preview_offset_x
 
     def _on_preview_drag(self, event):
         if self.preview_full_img is None:
@@ -338,7 +390,15 @@ class MainApp(FramelessWindow):
 
         delta = event.y - self._preview_drag_start_y
         self.preview_offset_y = self._preview_drag_start_offset - delta
+
+        if self.dragHori:
+            self.dragingHorizontal(event)
+
         self._render_preview()
+
+    def dragingHorizontal(self, event):
+        delta_x = event.x - self._preview_drag_start_x
+        self.preview_offset_x = self._preview_drag_start_offset_x - delta_x
 
     def _on_preview_release(self, event):
         dx = abs(event.x - self._preview_drag_start_x)
